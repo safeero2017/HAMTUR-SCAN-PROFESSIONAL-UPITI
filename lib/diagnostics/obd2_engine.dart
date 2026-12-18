@@ -59,6 +59,32 @@ class ObdTroubleCode {
   final bool pending;
 }
 
+class ObdMonitorStatus {
+  const ObdMonitorStatus({
+    required this.milOn,
+    required this.dtcCount,
+  });
+
+  final bool milOn;
+  final int dtcCount;
+}
+
+class ObdEcuInfo {
+  const ObdEcuInfo({
+    this.vin,
+    this.calibrationId,
+    this.ecuName,
+    this.protocol = '',
+    this.adapterName = '',
+  });
+
+  final String? vin;
+  final String? calibrationId;
+  final String? ecuName;
+  final String protocol;
+  final String adapterName;
+}
+
 /// A small transport abstraction shared by Bluetooth SPP, USB serial and TCP.
 class _ObdTransport {
   _ObdTransport({
@@ -404,9 +430,10 @@ class Obd2Engine {
         );
 
         // Request the next supported-PID ranges only while the previous range
-        // indicates more data. This allows PIDs such as fuel level (0x2F) and
-        // control-module voltage (0x42) to be checked correctly.
+        // reports the continuation bit (bit 0 of byte 4, i.e. 0x20/0x40/0x60).
+        var previousBytes = supportBytes;
         for (final range in const [0x20, 0x40, 0x60]) {
+          if ((previousBytes[3] & 0x01) == 0) break;
           final rangeHex = range.toRadixString(16).padLeft(2, '0').toUpperCase();
           final rangeResponse = await _sendCommand('01$rangeHex');
           final rangeBytes = Obd2Decoder.parsePidResponse(
@@ -420,6 +447,7 @@ class Obd2Engine {
             rangeBytes,
             firstPid: range + 1,
           ));
+          previousBytes = rangeBytes;
         }
       }
 
@@ -602,6 +630,42 @@ class Obd2Engine {
     return Obd2Decoder.decodeVin(response);
   }
 
+  Future<ObdMonitorStatus?> readMonitorStatus() async {
+    _requireEcu();
+    final response = await _sendCommand('0101', timeout: const Duration(seconds: 10));
+    return Obd2Decoder.decodeMonitorStatus(response);
+  }
+
+  Future<ObdEcuInfo> readEcuInfo() async {
+    _requireEcu();
+    String? vin;
+    String? calibrationId;
+    String? ecuName;
+
+    try {
+      final vinResponse = await _sendCommand('0902', timeout: const Duration(seconds: 12));
+      vin = Obd2Decoder.decodeVin(vinResponse);
+    } catch (_) {}
+
+    try {
+      final calResponse = await _sendCommand('0904', timeout: const Duration(seconds: 12));
+      calibrationId = Obd2Decoder.decodeMode09Ascii(calResponse, pidHex: '04');
+    } catch (_) {}
+
+    try {
+      final nameResponse = await _sendCommand('090A', timeout: const Duration(seconds: 12));
+      ecuName = Obd2Decoder.decodeMode09Ascii(nameResponse, pidHex: '0A');
+    } catch (_) {}
+
+    return ObdEcuInfo(
+      vin: vin,
+      calibrationId: calibrationId,
+      ecuName: ecuName,
+      protocol: _protocol,
+      adapterName: _adapterName,
+    );
+  }
+
   void _requireEcu() {
     if (!isConnected) {
       throw const ObdEngineException('اتصل بمحول OBD-II أولاً.');
@@ -735,32 +799,82 @@ class Obd2Decoder {
     return result;
   }
 
+  static ObdMonitorStatus? decodeMonitorStatus(String response) {
+    final bytes = parsePidResponse(
+      response,
+      mode: 0x01,
+      pid: 0x01,
+      expectedDataBytes: 4,
+    );
+    if (bytes == null || bytes.isEmpty) return null;
+    final statusByte = bytes[0];
+    return ObdMonitorStatus(
+      milOn: (statusByte & 0x80) != 0,
+      dtcCount: statusByte & 0x7F,
+    );
+  }
+
+  static String? decodeMode09Ascii(
+    String response, {
+    required String pidHex,
+  }) {
+    final markerPrefix = '49${pidHex.toUpperCase()}';
+    // Strip ISO-TP multi-frame line prefixes such as "0:", "1:", "2:".
+    final normalizedLines = response
+        .replaceAll('\r', '\n')
+        .split('\n')
+        .map((line) => line.trim().replaceFirst(RegExp(r'^[0-9A-Fa-f]:'), ''))
+        .join();
+    final compact = normalizedLines.toUpperCase().replaceAll(RegExp(r'[^0-9A-F]'), '');
+    final marker = compact.indexOf(markerPrefix);
+    if (marker < 0) return null;
+    var payload = compact.substring(marker + markerPrefix.length);
+    // Skip optional frame count byte (e.g. 01).
+    if (payload.length > 2 && payload.startsWith('01')) {
+      payload = payload.substring(2);
+    }
+    final buffer = StringBuffer();
+    for (var offset = 0; offset + 2 <= payload.length; offset += 2) {
+      final byte = int.tryParse(payload.substring(offset, offset + 2), radix: 16);
+      if (byte != null && byte >= 0x20 && byte <= 0x7E) {
+        buffer.writeCharCode(byte);
+      }
+    }
+    final text = buffer.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+    return text.isEmpty ? null : text;
+  }
+
   static String? decodeVin(String response) {
-    final compact = response.toUpperCase().replaceAll(RegExp(r'[^0-9A-F]'), '');
+    // Strip ISO-TP multi-frame prefixes like "0:", "1:", "2:" returned by many
+    // ELM327 CAN adapters before extracting hex payload.
+    final strippedLines = response
+        .replaceAll('\r', '\n')
+        .split('\n')
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .map((line) => line.replaceFirst(RegExp(r'^[0-9A-Fa-f]:'), ''))
+        .toList();
+
+    // Remove the first byte count header (e.g. "014" on CAN ISO-TP responses).
+    final joined = strippedLines.join();
+    final compact = joined.toUpperCase().replaceAll(RegExp(r'[^0-9A-F]'), '');
     final marker = compact.indexOf('4902');
     if (marker < 0) return null;
     var payload = compact.substring(marker + 4);
-
-    // Remove the ISO-TP sequence byte (01, 02, ...) at the start of each
-    // VIN frame when present. ELM327 clones format multi-frame responses
-    // differently, so accept a direct 17-character ASCII payload as well.
-    if (payload.length >= 36) {
-      final cleaned = StringBuffer();
-      for (var offset = 0; offset + 2 <= payload.length; offset += 2) {
-        final byte = int.parse(payload.substring(offset, offset + 2), radix: 16);
-        if (byte >= 0x20 && byte <= 0x7E) cleaned.writeCharCode(byte);
-      }
-      final candidate = cleaned.toString();
-      final vinMatch = RegExp(r'[A-HJ-NPR-Z0-9]{17}').firstMatch(candidate);
-      if (vinMatch != null) return vinMatch.group(0);
+    if (payload.length >= 2 && payload.startsWith('01')) {
+      payload = payload.substring(2);
     }
 
-    // Some adapters return the first frame only; do not invent missing chars.
-    final ascii = String.fromCharCodes([
-      for (var offset = 0; offset + 2 <= payload.length; offset += 2)
-        int.parse(payload.substring(offset, offset + 2), radix: 16),
-    ]).replaceAll(RegExp(r'[^A-HJ-NPR-Z0-9]'), '');
-    final match = RegExp(r'[A-HJ-NPR-Z0-9]{17}').firstMatch(ascii);
+    // Collect printable ASCII characters while ignoring ISO-TP frame markers.
+    final ascii = StringBuffer();
+    for (var offset = 0; offset + 2 <= payload.length; offset += 2) {
+      final byte = int.tryParse(payload.substring(offset, offset + 2), radix: 16);
+      if (byte != null && byte >= 0x20 && byte <= 0x7E) {
+        ascii.writeCharCode(byte);
+      }
+    }
+    final cleaned = ascii.toString().replaceAll(RegExp(r'[^A-HJ-NPR-Z0-9]'), '');
+    final match = RegExp(r'[A-HJ-NPR-Z0-9]{17}').firstMatch(cleaned);
     return match?.group(0);
   }
 }

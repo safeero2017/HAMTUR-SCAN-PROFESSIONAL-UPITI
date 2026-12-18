@@ -12,7 +12,13 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'diagnostics/demo_obd_data.dart';
+import 'diagnostics/dtc_dictionary.dart';
 import 'diagnostics/obd2_engine.dart';
+import 'diagnostics/scan_screens.dart';
+import 'diagnostics/scan_storage.dart';
+import 'ui/alert_sound_service.dart';
+import 'ui/neon_theme.dart';
 
 bool firebaseInitialized = false;
 
@@ -66,6 +72,13 @@ Future<void> main() async {
     }
   } catch (error) {
     debugPrint('Language preference loading failed: $error');
+  }
+
+  try {
+    await loadThemePreference();
+    await AlertSoundService.instance.loadPreference();
+  } catch (error) {
+    debugPrint('Theme/alert preference loading failed: $error');
   }
 
   runApp(const ShamturScanApp());
@@ -304,6 +317,7 @@ const Map<String, Map<String, String>> translations = {
     'ok': 'حسنًا',
     'trial_once': 'يمكنك استخدام التطبيق بعد تأكيد بريدك الإلكتروني وتفعيل الاشتراك',
     'language': 'اللغة',
+    'home': 'الرئيسية',
     'settings': 'الإعدادات',
     'connection_settings': 'إعدادات الاتصال',
     'select_connection': 'اختر طريقة الاتصال',
@@ -494,6 +508,7 @@ const Map<String, Map<String, String>> translations = {
     'ok': 'OK',
     'trial_once': 'Verify your email and activate a subscription to use the app',
     'language': 'Language',
+    'home': 'Home',
     'settings': 'Settings',
     'connection_settings': 'Connection Settings',
     'select_connection': 'Select connection method',
@@ -684,6 +699,7 @@ const Map<String, Map<String, String>> translations = {
     'ok': 'Tamam',
     'trial_once': 'Uygulamayı kullanmak için e-postanızı doğrulayın ve aboneliğinizi etkinleştirin',
     'language': 'Dil',
+    'home': 'Ana Sayfa',
     'settings': 'Ayarlar',
     'connection_settings': 'Bağlantı Ayarları',
     'select_connection': 'Bağlantı yöntemini seçin',
@@ -1015,7 +1031,10 @@ const Map<String, Map<String, String>> diagnosticTranslations = {
 String diagnosticText(BuildContext context, String key) {
   final language = Localizations.localeOf(context).languageCode;
   return diagnosticTranslations[language]?[key] ??
-      diagnosticTranslations['en']![key] ?? key;
+      diagnosticTranslations['en']?[key] ??
+      translations[language]?[key] ??
+      translations['en']?[key] ??
+      key;
 }
 
 // -----------------------------------------------------------------------------
@@ -1075,31 +1094,7 @@ Future<void> confirmAndLogout(BuildContext context) async {
       backgroundColor: panelColor,
       title: Text(tr(context, 'confirm_logout_title')),
       content: Text(tr(context, 'confirm_logout_message')),
-      actions: [ValueListenableBuilder<bool>(
-  valueListenable: demoModeEnabled,
-  builder: (context, enabled, _) {
-    return IconButton(
-      tooltip: enabled ? 'Disable Demo Mode' : 'Enable Demo Mode',
-      icon: Icon(
-        Icons.science,
-        color: enabled ? Colors.orangeAccent : mutedColor,
-      ),
-      onPressed: () {
-        demoModeEnabled.value = !enabled;
-
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              demoModeEnabled.value
-                  ? 'DEMO MODE ENABLED - Simulated Data'
-                  : 'DEMO MODE DISABLED - Real Connection',
-            ),
-          ),
-        );
-      },
-    );
-  },
-),
+      actions: [
         TextButton(
           onPressed: () => Navigator.pop(dialogContext, false),
           child: Text(tr(context, 'cancel')),
@@ -1138,33 +1133,183 @@ class ShamturScanApp extends StatelessWidget {
     return ValueListenableBuilder<Locale>(
       valueListenable: appLocale,
       builder: (context, locale, _) {
-        return MaterialApp(
-          title: 'SHAMTUR SCAN PROFESSIONAL',
-          debugShowCheckedModeBanner: false,
-          locale: locale,
-          supportedLocales: const [
-            Locale('ar'),
-            Locale('en'),
-            Locale('tr'),
-          ],
-          localizationsDelegates: GlobalMaterialLocalizations.delegates,
-          theme: ThemeData(
-            brightness: Brightness.dark,
-            scaffoldBackgroundColor: bgColor,
-            colorScheme: ColorScheme.fromSeed(
-              seedColor: cyanColor,
-              brightness: Brightness.dark,
-            ),
-            useMaterial3: true,
-            appBarTheme: const AppBarTheme(
-              backgroundColor: bgColor,
-              foregroundColor: Colors.white,
-              centerTitle: true,
-            ),
-          ),
-          home: const AppEntryScreen(),
+        return ValueListenableBuilder<ThemeMode>(
+          valueListenable: appThemeMode,
+          builder: (context, themeMode, _) {
+            return MaterialApp(
+              title: 'SHAMTUR SCAN PROFESSIONAL',
+              debugShowCheckedModeBanner: false,
+              locale: locale,
+              themeMode: themeMode,
+              supportedLocales: const [
+                Locale('ar'),
+                Locale('en'),
+                Locale('tr'),
+              ],
+              localizationsDelegates: GlobalMaterialLocalizations.delegates,
+              theme: ShamturPalette.light.toThemeData(),
+              darkTheme: ShamturPalette.dark.toThemeData(),
+              home: const AppEntryScreen(),
+            );
+          },
         );
       },
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------
+// MAIN 5-TAB NAVIGATION SHELL (NEON BOTTOM BAR)
+// -----------------------------------------------------------------------------
+
+class MainNavigationShell extends StatefulWidget {
+  const MainNavigationShell({super.key, this.initialIndex = 0});
+
+  final int initialIndex;
+
+  @override
+  State<MainNavigationShell> createState() => _MainNavigationShellState();
+}
+
+class _MainNavigationShellState extends State<MainNavigationShell> {
+  late int _currentIndex;
+
+  @override
+  void initState() {
+    super.initState();
+    _currentIndex = widget.initialIndex;
+  }
+
+  void _openModule(BuildContext context, String key) {
+    const HomeScreen().openModule(context, key);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ShamturPalette.of(context);
+    final screens = <Widget>[
+      const HomeScreen(),
+      const DtcDiagnosticsScreen(),
+      ProgrammingCenterScreen(onOpenModule: _openModule),
+      const ScanHistoryScreen(),
+      const SettingsScreen(),
+    ];
+
+    return Scaffold(
+      backgroundColor: palette.bg,
+      body: IndexedStack(
+        index: _currentIndex,
+        children: screens,
+      ),
+      bottomNavigationBar: Container(
+        decoration: BoxDecoration(
+          color: palette.navBar,
+          border: Border(
+            top: BorderSide(
+              color: palette.isDark
+                  ? palette.cyan.withOpacity(0.55)
+                  : palette.border,
+              width: palette.isDark ? 1.3 : 1.0,
+            ),
+          ),
+          boxShadow: palette.isDark
+              ? [
+                  BoxShadow(
+                    color: palette.cyan.withOpacity(0.16),
+                    blurRadius: 16,
+                    offset: const Offset(0, -3),
+                  ),
+                ]
+              : [
+                  BoxShadow(
+                    color: const Color(0xFF0A1A2F).withOpacity(0.06),
+                    blurRadius: 10,
+                    offset: const Offset(0, -2),
+                  ),
+                ],
+        ),
+        child: NavigationBarTheme(
+          data: NavigationBarThemeData(
+            backgroundColor: palette.navBar,
+            indicatorColor: palette.isDark
+                ? palette.purple.withOpacity(0.32)
+                : palette.cyan.withOpacity(0.16),
+            labelTextStyle: WidgetStateProperty.resolveWith((states) {
+              final selected = states.contains(WidgetState.selected);
+              return TextStyle(
+                fontSize: 10.5,
+                fontWeight: selected ? FontWeight.bold : FontWeight.w500,
+                color: selected ? palette.cyan : palette.muted,
+              );
+            }),
+            iconTheme: WidgetStateProperty.resolveWith((states) {
+              final selected = states.contains(WidgetState.selected);
+              return IconThemeData(
+                color: selected ? palette.cyan : palette.muted,
+                size: 24,
+              );
+            }),
+          ),
+          child: NavigationBar(
+            height: 66,
+            selectedIndex: _currentIndex,
+            onDestinationSelected: (index) =>
+                setState(() => _currentIndex = index),
+            destinations: [
+              NavigationDestination(
+                icon: const Icon(Icons.home_outlined),
+                selectedIcon: const Icon(Icons.home),
+                label: pickLocalized(
+                  context,
+                  ar: 'الرئيسية',
+                  en: 'Home',
+                  tr: 'Ana Sayfa',
+                ),
+              ),
+              NavigationDestination(
+                icon: const Icon(Icons.directions_car_outlined),
+                selectedIcon: const Icon(Icons.directions_car),
+                label: pickLocalized(
+                  context,
+                  ar: 'التشخيص',
+                  en: 'Diagnostics',
+                  tr: 'Teşhis',
+                ),
+              ),
+              NavigationDestination(
+                icon: const Icon(Icons.memory_outlined),
+                selectedIcon: const Icon(Icons.memory),
+                label: pickLocalized(
+                  context,
+                  ar: 'البرمجة',
+                  en: 'ECU / Pro',
+                  tr: 'Programlama',
+                ),
+              ),
+              NavigationDestination(
+                icon: const Icon(Icons.receipt_long_outlined),
+                selectedIcon: const Icon(Icons.receipt_long),
+                label: pickLocalized(
+                  context,
+                  ar: 'السجل',
+                  en: 'History',
+                  tr: 'Geçmiş',
+                ),
+              ),
+              NavigationDestination(
+                icon: const Icon(Icons.settings_outlined),
+                selectedIcon: const Icon(Icons.settings),
+                label: pickLocalized(
+                  context,
+                  ar: 'الإعدادات',
+                  en: 'Settings',
+                  tr: 'Ayarlar',
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1210,7 +1355,7 @@ class _AppEntryScreenState extends State<AppEntryScreen> {
       await user.getIdToken(true);
       final subscription = await ShamturApi.getSubscription(user);
       if (isSubscriptionActive(subscription)) {
-        return const HomeScreen();
+        return const MainNavigationShell();
       }
       return SubscriptionScreen(
         user: user,
@@ -1505,7 +1650,7 @@ class _AccessPageState extends State<AccessPage> {
       if (isSubscriptionActive(subscription)) {
         Navigator.pushAndRemoveUntil(
           context,
-          MaterialPageRoute(builder: (_) => const HomeScreen()),
+          MaterialPageRoute(builder: (_) => const MainNavigationShell()),
           (route) => false,
         );
       } else {
@@ -1838,7 +1983,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _refreshSubscription(showMessage: false);
       _refreshPrices();
-      _refreshCancellationRequest();
+      _refreshCancellationRequest(showErrors: false);
     });
   }
 
@@ -1940,14 +2085,14 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     return '$formatted ₺';
   }
 
-  Future<void> _refreshCancellationRequest() async {
+  Future<void> _refreshCancellationRequest({bool showErrors = true}) async {
     if (_loadingCancellationRequest) return;
     setState(() => _loadingCancellationRequest = true);
     try {
       final request = await ShamturApi.getMyCancellationRequest(widget.user);
       if (mounted) setState(() => _cancellationRequest = request);
     } on ShamturApiException catch (error) {
-      if (mounted) _message(error.message, error: true);
+      if (mounted && showErrors) _message(error.message, error: true);
     } finally {
       if (mounted) setState(() => _loadingCancellationRequest = false);
     }
@@ -2042,7 +2187,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
         if (!mounted) return;
         Navigator.pushAndRemoveUntil(
           context,
-          MaterialPageRoute(builder: (_) => const HomeScreen()),
+          MaterialPageRoute(builder: (_) => const MainNavigationShell()),
           (route) => false,
         );
       } else {
@@ -2336,13 +2481,16 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
             SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
-                onPressed: () {
-                  Navigator.push(
+                onPressed: () async {
+                  await Navigator.push(
                     context,
                     MaterialPageRoute(
                       builder: (_) => BankTransferScreen(user: widget.user),
                     ),
                   );
+                  if (mounted) {
+                    _refreshSubscription(showMessage: false);
+                  }
                 },
                 icon: const Icon(Icons.account_balance),
                 label: Text(tr(context, 'open_payment_screen')),
@@ -2536,6 +2684,7 @@ class _BankTransferScreenState extends State<BankTransferScreen> {
           .toList(growable: false);
       final currentSelection = _selectedPlan;
       final available = prices.where((item) => _priceKurus(item) > 0).toList();
+      if (!mounted) return;
       setState(() {
         _bank = Map<String, dynamic>.from(rawBank);
         _prices = prices;
@@ -3045,6 +3194,20 @@ class HomeScreen extends StatelessWidget {
           builder: (_) => const LiveDataScreen(),
         ),
       );
+    } else if (key == 'reports') {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => const ScanReportsScreen(),
+        ),
+      );
+    } else if (key == 'history') {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => const ScanHistoryScreen(),
+        ),
+      );
     } else {
       Navigator.push(
         context,
@@ -3066,19 +3229,20 @@ class HomeScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = ShamturPalette.of(context);
     return Scaffold(
-      backgroundColor: const Color(0xFF030916),
+      backgroundColor: palette.bg,
 
       appBar: AppBar(
-        backgroundColor: const Color(0xFF030916),
+        backgroundColor: palette.bg,
         elevation: 0,
-        title: const Column(
+        title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
               'SHAMTUR',
               style: TextStyle(
-                color: Colors.white,
+                color: palette.text,
                 fontSize: 22,
                 fontWeight: FontWeight.w900,
                 letterSpacing: 2,
@@ -3087,7 +3251,7 @@ class HomeScreen extends StatelessWidget {
             Text(
               'SCAN PROFESSIONAL',
               style: TextStyle(
-                color: Color(0xFF00DFFF),
+                color: palette.cyan,
                 fontSize: 10,
                 letterSpacing: 3,
                 fontWeight: FontWeight.bold,
@@ -3097,21 +3261,22 @@ class HomeScreen extends StatelessWidget {
         ),
         leading: Builder(
           builder: (context) => IconButton(
-            icon: const Icon(
+            icon: Icon(
               Icons.menu,
-              color: Color(0xFF00DFFF),
+              color: palette.cyan,
               size: 29,
             ),
             onPressed: () => Scaffold.of(context).openDrawer(),
           ),
         ),
         actions: [
+          const ThemeModeIconButton(),
           IconButton(
-            icon: const Icon(Icons.language, color: Color(0xFF00DFFF)),
+            icon: Icon(Icons.language, color: palette.cyan),
             onPressed: () {
               showModalBottomSheet(
                 context: context,
-                backgroundColor: panelColor,
+                backgroundColor: palette.card,
                 builder: (_) => const SafeArea(
                   child: Padding(
                     padding: EdgeInsets.all(20),
@@ -3122,7 +3287,7 @@ class HomeScreen extends StatelessWidget {
             },
           ),
           IconButton(
-            icon: const Icon(Icons.settings, color: Color(0xFF00DFFF)),
+            icon: Icon(Icons.settings, color: palette.cyan),
             onPressed: () => openSettings(context),
           ),
         ],
@@ -3189,6 +3354,23 @@ class HomeScreen extends StatelessWidget {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
           children: [
+            ValueListenableBuilder<bool>(
+              valueListenable: demoModeEnabled,
+              builder: (context, isDemo, _) {
+                if (!isDemo) return const SizedBox.shrink();
+                final lang = Localizations.localeOf(context).languageCode;
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: _notice(
+                    lang == 'ar'
+                        ? 'الوضع التجريبي (DEMO) مفعّل — البيانات المعروضة تجريبية وليست من سيارة حقيقية. يمكنك إيقافه من الإعدادات.'
+                        : lang == 'tr'
+                            ? 'DEMO modu aktif — gösterilen veriler simülasyondur. Ayarlardan kapatabilirsiniz.'
+                            : 'DEMO mode is enabled — shown readings are simulated. Disable it in Settings.',
+                  ),
+                );
+              },
+            ),
 
             // HERO SECTION
             Container(
@@ -3220,12 +3402,12 @@ class HomeScreen extends StatelessWidget {
                 children: [
                   Positioned.fill(
                     child: Image.asset(
-                      'assets/images/vehicle_image_details.webp',
+                      'assets/images/vehicle_image_details.jpg',
                       fit: BoxFit.cover,
-                      errorBuilder: (_, __, ___) => const Center(
+                      errorBuilder: (_, __, ___) => Center(
                         child: Icon(
                           Icons.directions_car,
-                          color: Color(0xFF00DFFF),
+                          color: palette.cyan,
                           size: 110,
                         ),
                       ),
@@ -3322,25 +3504,13 @@ class HomeScreen extends StatelessWidget {
             ValueListenableBuilder<bool>(
               valueListenable: deviceConnected,
               builder: (context, connected, _) {
-                return Container(
+            return Container(
                   padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF07182B),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: connected
-                          ? Colors.greenAccent
-                          : const Color(0xFF008DCE),
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: (connected
-                                ? Colors.greenAccent
-                                : const Color(0xFF00BFFF))
-                            .withOpacity(0.12),
-                        blurRadius: 12,
-                      ),
-                    ],
+                  decoration: neonCardDecoration(
+                    palette,
+                    accent: connected ? Colors.greenAccent : palette.cyan,
+                    radius: 16,
+                    strongGlow: connected,
                   ),
                   child: Row(
                     children: [
@@ -3364,17 +3534,17 @@ class HomeScreen extends StatelessWidget {
                                   : 'obd_not_connected'),
                               style: TextStyle(
                                 color: connected
-                                    ? Colors.greenAccent
-                                    : Colors.white,
+                                    ? (palette.isDark ? Colors.greenAccent : const Color(0xFF0F766E))
+                                    : palette.text,
                                 fontWeight: FontWeight.bold,
                                 fontSize: 15,
                               ),
                             ),
                             const SizedBox(height: 4),
-                            const Text(
+                            Text(
                               'OBD2 • Bluetooth / USB / Wi-Fi',
                               style: TextStyle(
-                                color: Colors.white70,
+                                color: palette.muted,
                                 fontSize: 11,
                               ),
                             ),
@@ -3411,8 +3581,8 @@ class HomeScreen extends StatelessWidget {
                 Expanded(
                   child: Text(
                     tr(context, 'modules'),
-                    style: const TextStyle(
-                      color: Colors.white,
+                    style: TextStyle(
+                      color: palette.text,
                       fontSize: 19,
                       fontWeight: FontWeight.bold,
                     ),
@@ -3421,7 +3591,9 @@ class HomeScreen extends StatelessWidget {
                 const Text(
                   'PRO EDITION',
                   style: TextStyle(
-                    color: Color(0xFF00DFFF),
+                    color: palette.isDark
+                        ? palette.cyan
+                        : const Color(0xFF007EA7),
                     fontSize: 10,
                     letterSpacing: 1.5,
                   ),
@@ -3451,19 +3623,11 @@ class HomeScreen extends StatelessWidget {
                   onTap: () => openModule(context, module.key),
                   child: Container(
                     padding: const EdgeInsets.all(13),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF07182B),
-                      borderRadius: BorderRadius.circular(17),
-                      border: Border.all(
-                        color: module.color.withOpacity(0.75),
-                        width: 1.2,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: module.color.withOpacity(0.12),
-                          blurRadius: 12,
-                        ),
-                      ],
+                    decoration: neonCardDecoration(
+                      palette,
+                      accent: module.color,
+                      radius: 17,
+                      strongGlow: palette.isDark,
                     ),
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
@@ -3477,8 +3641,8 @@ class HomeScreen extends StatelessWidget {
                         Text(
                           tr(context, module.key),
                           textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            color: Colors.white,
+                          style: TextStyle(
+                            color: palette.text,
                             fontWeight: FontWeight.bold,
                             fontSize: 14,
                           ),
@@ -3504,29 +3668,27 @@ class HomeScreen extends StatelessWidget {
                 vertical: 17,
                 horizontal: 12,
               ),
-              decoration: BoxDecoration(
-                color: const Color(0xFF07182B),
-                borderRadius: BorderRadius.circular(15),
-                border: Border.all(
-                  color: const Color(0xFF007DBD),
-                ),
+              decoration: neonCardDecoration(
+                palette,
+                accent: palette.cyan,
+                radius: 15,
               ),
-              child: const Column(
+              child: Column(
                 children: [
                   Text(
                     'SHAMTUR SCAN',
                     style: TextStyle(
-                      color: Color(0xFF00DFFF),
+                      color: palette.cyan,
                       fontWeight: FontWeight.bold,
                       letterSpacing: 2,
                       fontSize: 17,
                     ),
                   ),
-                  SizedBox(height: 6),
+                  const SizedBox(height: 6),
                   Text(
                     'Drive Smart • Diagnose Better',
                     style: TextStyle(
-                      color: Colors.white70,
+                      color: palette.muted,
                       fontSize: 11,
                     ),
                   ),
@@ -3562,6 +3724,61 @@ class SettingsScreen extends StatelessWidget {
           padding: const EdgeInsets.all(16),
           children: [
             const LanguageSelector(),
+            const SizedBox(height: 18),
+            ValueListenableBuilder<ThemeMode>(
+              valueListenable: appThemeMode,
+              builder: (context, mode, _) {
+                final palette = ShamturPalette.of(context);
+                final isDark = mode == ThemeMode.dark;
+                return Container(
+                  decoration: neonCardDecoration(
+                    palette,
+                    accent: isDark ? palette.purple : palette.cyan,
+                    radius: 16,
+                    strongGlow: isDark,
+                  ),
+                  child: SwitchListTile(
+                    value: isDark,
+                    activeColor: palette.cyan,
+                    secondary: Icon(
+                      isDark ? Icons.dark_mode : Icons.light_mode,
+                      color: palette.cyan,
+                    ),
+                    title: Text(
+                      pickLocalized(
+                        context,
+                        ar: 'الوضع الليلي (نيون)',
+                        en: 'Night Neon Mode',
+                        tr: 'Gece Neon Modu',
+                      ),
+                      style: TextStyle(
+                        color: palette.text,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15,
+                      ),
+                    ),
+                    subtitle: Text(
+                      pickLocalized(
+                        context,
+                        ar: isDark
+                            ? 'مفعّل — أطفئه للتبديل إلى الوضع النهاري'
+                            : 'معطّل — الوضع النهاري مفعّل حالياً',
+                        en: isDark
+                            ? 'Enabled — turn off to switch to Day mode'
+                            : 'Disabled — Day mode is currently active',
+                        tr: isDark
+                            ? 'Aktif — Gündüz moduna geçmek için kapatın'
+                            : 'Kapalı — Şu anda Gündüz modu aktif',
+                      ),
+                      style: TextStyle(color: palette.muted, fontSize: 11.5),
+                    ),
+                    onChanged: (value) => changeThemeMode(
+                      value ? ThemeMode.dark : ThemeMode.light,
+                    ),
+                  ),
+                );
+              },
+            ),
             const SizedBox(height: 22),
             _sectionHeader(Icons.settings, tr(context, 'connection_settings')),
             const SizedBox(height: 12),
@@ -3653,6 +3870,172 @@ class SettingsScreen extends StatelessWidget {
             const SizedBox(height: 12),
             _notice(tr(context, 'connection_notice')),
             const SizedBox(height: 22),
+            _sectionHeader(
+              Icons.volume_up,
+              pickLocalized(
+                context,
+                ar: 'التنبيهات الصوتية للأعطال',
+                en: 'Fault Sound Alerts',
+                tr: 'Arıza Sesli Uyarıları',
+              ),
+            ),
+            const SizedBox(height: 10),
+            ValueListenableBuilder<bool>(
+              valueListenable: AlertSoundService.instance.enabled,
+              builder: (context, alertsOn, _) {
+                final palette = ShamturPalette.of(context);
+                return Container(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  decoration: neonCardDecoration(
+                    palette,
+                    accent: alertsOn ? palette.cyan : palette.border,
+                    radius: 16,
+                  ),
+                  child: Column(
+                    children: [
+                      SwitchListTile(
+                        value: alertsOn,
+                        activeColor: palette.cyan,
+                        secondary: Icon(
+                          alertsOn ? Icons.notifications_active : Icons.notifications_off,
+                          color: alertsOn ? palette.cyan : palette.muted,
+                        ),
+                        title: Text(
+                          pickLocalized(
+                            context,
+                            ar: 'تنبيه صوتي واهتزاز عند وجود عطل',
+                            en: 'Sound & vibration alert on faults',
+                            tr: 'Arıza tespitinde sesli ve titreşimli uyarı',
+                          ),
+                          style: TextStyle(
+                            color: palette.text,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13.5,
+                          ),
+                        ),
+                        subtitle: Text(
+                          pickLocalized(
+                            context,
+                            ar: 'يستمر التنبيه حتى يتم إيقافه مؤقتاً أو إيقافه أو إصلاح العطل مع نغمة تأكيد عند الانتهاء.',
+                            en: 'Repeats until snoozed, stopped, or resolved with a confirmation tone when cleared.',
+                            tr: 'Ertelenene, durdurulana veya arıza giderilene kadar tekrar eder; giderilince onay sesi çalar.',
+                          ),
+                          style: TextStyle(color: palette.muted, fontSize: 11),
+                        ),
+                        onChanged: (value) =>
+                            AlertSoundService.instance.setEnabled(value),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: () => AlertSoundService.instance.playTestTone(),
+                                icon: const Icon(Icons.warning_amber, size: 17),
+                                label: Text(
+                                  pickLocalized(
+                                    context,
+                                    ar: 'تجربة صوت العطل',
+                                    en: 'Test fault tone',
+                                    tr: 'Arıza sesi',
+                                  ),
+                                  style: const TextStyle(fontSize: 11.5),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: () => AlertSoundService.instance.playResolvedChime(),
+                                icon: const Icon(Icons.check_circle_outline, size: 17),
+                                label: Text(
+                                  pickLocalized(
+                                    context,
+                                    ar: 'صوت الإصلاح',
+                                    en: 'Resolved tone',
+                                    tr: 'Çözüm sesi',
+                                  ),
+                                  style: const TextStyle(fontSize: 11.5),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+            const SizedBox(height: 22),
+            _sectionHeader(
+              Icons.science,
+              Localizations.localeOf(context).languageCode == 'ar'
+                  ? 'الوضع التجريبي (DEMO)'
+                  : Localizations.localeOf(context).languageCode == 'tr'
+                      ? 'Demo Modu'
+                      : 'Demo Mode',
+            ),
+            const SizedBox(height: 10),
+            Container(
+              decoration: BoxDecoration(
+                color: panelColor,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: Colors.orangeAccent.withOpacity(0.45)),
+              ),
+              child: ValueListenableBuilder<bool>(
+                valueListenable: demoModeEnabled,
+                builder: (context, enabled, _) {
+                  final lang = Localizations.localeOf(context).languageCode;
+                  return SwitchListTile(
+                    value: enabled,
+                    activeColor: Colors.orangeAccent,
+                    secondary: Icon(
+                      Icons.science,
+                      color: enabled ? Colors.orangeAccent : mutedColor,
+                    ),
+                    title: Text(
+                      lang == 'ar'
+                          ? 'تفعيل البيانات التجريبية'
+                          : lang == 'tr'
+                              ? 'Simülasyon verilerini aç'
+                              : 'Enable simulated demo data',
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                    ),
+                    subtitle: Text(
+                      lang == 'ar'
+                          ? 'لاختبار شاشات الأعطال والبيانات الحية بدون محول OBD-II حقيقي.'
+                          : lang == 'tr'
+                              ? 'Gerçek OBD-II adaptörü olmadan test etmek için.'
+                              : 'Test DTC and live data screens without a real OBD-II adapter.',
+                      style: const TextStyle(color: mutedColor, fontSize: 11),
+                    ),
+                    onChanged: (value) {
+                      demoModeEnabled.value = value;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            value
+                                ? (lang == 'ar'
+                                    ? 'تم تفعيل الوضع التجريبي (بيانات محاكاة).'
+                                    : lang == 'tr'
+                                        ? 'DEMO modu etkinleştirildi.'
+                                        : 'DEMO MODE ENABLED - Simulated Data')
+                                : (lang == 'ar'
+                                    ? 'تم إيقاف الوضع التجريبي (اتصال حقيقي).'
+                                    : lang == 'tr'
+                                        ? 'DEMO modu kapatıldı.'
+                                        : 'DEMO MODE DISABLED - Real Connection'),
+                          ),
+                        ),
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 22),
             _sectionHeader(Icons.info_outline, tr(context, 'application_info')),
             const SizedBox(height: 12),
             _infoPanel(
@@ -3729,7 +4112,9 @@ class _DtcDiagnosticsScreenState extends State<DtcDiagnosticsScreen> {
   bool _readingVin = false;
   String? _message;
   String? _vin;
+  ObdMonitorStatus? _monitorStatus;
   ObdConnectResult? _connection;
+  bool _savingReport = false;
 
   @override
   void initState() {
@@ -3868,15 +4253,55 @@ class _DtcDiagnosticsScreenState extends State<DtcDiagnosticsScreen> {
   }
 
   Future<void> _readCodes() async {
-    if (!_engine.ecuResponding || _readingCodes) {
+    final isDemo = demoModeEnabled.value;
+    if (!isDemo && (!_engine.ecuResponding || _readingCodes)) {
       _setMessage(diagnosticText(context, 'connect_first'), error: true);
       return;
     }
+    if (_readingCodes) return;
     setState(() => _readingCodes = true);
     try {
+      final hadFaultsBefore = _troubleCodes.isNotEmpty ||
+          AlertSoundService.instance.alarmActive.value;
+      if (isDemo) {
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+        final codes = DemoObdData.troubleCodes
+            .map((e) => ObdTroubleCode(
+                  code: e['code'] ?? '',
+                  pending: (e['status'] ?? '').toLowerCase() == 'pending',
+                ))
+            .toList();
+        if (!mounted) return;
+        setState(() {
+          _troubleCodes = codes;
+          _vin = DemoObdData.vin;
+          _monitorStatus = ObdMonitorStatus(milOn: true, dtcCount: codes.length);
+        });
+        if (codes.isNotEmpty) {
+          AlertSoundService.instance.startFaultAlarm(faultCount: codes.length);
+        } else if (hadFaultsBefore) {
+          await AlertSoundService.instance.playResolvedChime();
+        }
+        await _saveScanRecord(isDemo: true, codes: codes, showToast: false);
+        return;
+      }
+
       final codes = await _engine.readTroubleCodes();
+      ObdMonitorStatus? status;
+      try {
+        status = await _engine.readMonitorStatus();
+      } catch (_) {}
       if (!mounted) return;
-      setState(() => _troubleCodes = codes);
+      setState(() {
+        _troubleCodes = codes;
+        if (status != null) _monitorStatus = status;
+      });
+      if (codes.isNotEmpty) {
+        AlertSoundService.instance.startFaultAlarm(faultCount: codes.length);
+      } else if (hadFaultsBefore) {
+        await AlertSoundService.instance.playResolvedChime();
+      }
+      await _saveScanRecord(isDemo: false, codes: codes, showToast: false);
       if (codes.isEmpty) _setMessage(diagnosticText(context, 'no_codes_found'));
     } catch (error) {
       _setMessage(error.toString(), error: true);
@@ -3885,8 +4310,65 @@ class _DtcDiagnosticsScreenState extends State<DtcDiagnosticsScreen> {
     }
   }
 
+  Future<void> _saveScanRecord({
+    required bool isDemo,
+    required List<ObdTroubleCode> codes,
+    bool showToast = true,
+  }) async {
+    if (_savingReport) return;
+    setState(() => _savingReport = true);
+    try {
+      final lang = Localizations.localeOf(context).languageCode;
+      final savedCodes = codes.map((c) {
+        final demoDesc = isDemo
+            ? DemoObdData.troubleCodes
+                .firstWhere((e) => e['code'] == c.code, orElse: () => const {})['description']
+            : null;
+        return SavedDtcItem(
+          code: c.code,
+          pending: c.pending,
+          description: DtcDictionary.describe(c.code, lang) ?? demoDesc,
+        );
+      }).toList();
+      final record = ScanRecord(
+        id: DateTime.now().microsecondsSinceEpoch.toString(),
+        timestampIso: DateTime.now().toIso8601String(),
+        isDemo: isDemo,
+        adapterName: isDemo ? DemoObdData.vehicle : _engine.adapterName,
+        protocol: isDemo ? 'DEMO' : _engine.protocol,
+        vin: _vin,
+        milOn: _monitorStatus?.milOn,
+        storedCount: _monitorStatus?.dtcCount,
+        codes: savedCodes,
+      );
+      await ScanStorage.save(record);
+      if (showToast && mounted) {
+        _setMessage(
+          lang == 'ar'
+              ? 'تم حفظ التقرير في السجل والتقارير.'
+              : lang == 'tr'
+                  ? 'Rapor geçmişe ve raporlara kaydedildi.'
+                  : 'Report saved to History and Reports.',
+        );
+      }
+    } catch (error) {
+      if (showToast) _setMessage(error.toString(), error: true);
+    } finally {
+      if (mounted) setState(() => _savingReport = false);
+    }
+  }
+
   Future<void> _clearCodes() async {
     if (_troubleCodes.isEmpty || _clearingCodes) return;
+    if (demoModeEnabled.value) {
+      setState(() {
+        _troubleCodes = [];
+        _monitorStatus = const ObdMonitorStatus(milOn: false, dtcCount: 0);
+      });
+      await AlertSoundService.instance.playResolvedChime();
+      _setMessage(diagnosticText(context, 'codes_cleared'));
+      return;
+    }
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -3922,6 +4404,10 @@ class _DtcDiagnosticsScreenState extends State<DtcDiagnosticsScreen> {
   }
 
   Future<void> _readVin() async {
+    if (demoModeEnabled.value) {
+      setState(() => _vin = DemoObdData.vin);
+      return;
+    }
     if (!_engine.ecuResponding || _readingVin) return;
     setState(() => _readingVin = true);
     try {
@@ -3960,6 +4446,8 @@ class _DtcDiagnosticsScreenState extends State<DtcDiagnosticsScreen> {
   @override
   Widget build(BuildContext context) {
     final isConnected = _engine.isConnected;
+    final isDemo = demoModeEnabled.value;
+    final lang = Localizations.localeOf(context).languageCode;
     return Scaffold(
       appBar: AppBar(
         title: Text(tr(context, 'dtc').toUpperCase()),
@@ -3976,6 +4464,169 @@ class _DtcDiagnosticsScreenState extends State<DtcDiagnosticsScreen> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            Container(
+              height: 120,
+              margin: const EdgeInsets.only(bottom: 14),
+              clipBehavior: Clip.antiAlias,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: cyanColor.withOpacity(0.4)),
+              ),
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: Image.asset(
+                      'assets/images/dtc_diagnostics.jpg',
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => Container(color: panelColor),
+                    ),
+                  ),
+                  Positioned.fill(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Colors.black.withOpacity(0.2),
+                            bgColor.withOpacity(0.9),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    left: 14,
+                    right: 14,
+                    bottom: 12,
+                    child: Text(
+                      isDemo
+                          ? pickLocalized(
+                              context,
+                              ar: 'فحص الأعطال — وضع تجريبي',
+                              en: 'DTC Diagnostics — DEMO MODE',
+                              tr: 'DTC Teşhisi — DEMO MODU',
+                            )
+                          : tr(context, 'dtc'),
+                      style: TextStyle(
+                        color: isDemo ? Colors.orangeAccent : Colors.white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 16,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (isDemo) ...[
+              _notice(
+                lang == 'ar'
+                    ? 'الوضع التجريبي مفعّل — يمكنك الضغط على "قراءة رموز الأعطال" مباشرة لتجربة البيانات وحفظ تقرير تجريبي.'
+                    : 'Demo mode enabled — press "Read trouble codes" to test simulated data and save a demo report.',
+              ),
+              const SizedBox(height: 12),
+            ],
+            ValueListenableBuilder<bool>(
+              valueListenable: AlertSoundService.instance.alarmActive,
+              builder: (context, active, _) {
+                if (!active) return const SizedBox.shrink();
+                return ValueListenableBuilder<bool>(
+                  valueListenable: AlertSoundService.instance.snoozed,
+                  builder: (context, isSnoozed, _) {
+                    final palette = ShamturPalette.of(context);
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 14),
+                      padding: const EdgeInsets.all(14),
+                      decoration: neonCardDecoration(
+                        palette,
+                        accent: isSnoozed ? Colors.orangeAccent : Colors.redAccent,
+                        radius: 15,
+                        strongGlow: true,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                isSnoozed
+                                    ? Icons.notifications_paused
+                                    : Icons.notifications_active,
+                                color: isSnoozed ? Colors.orangeAccent : Colors.redAccent,
+                              ),
+                              const SizedBox(width: 9),
+                              Expanded(
+                                child: Text(
+                                  isSnoozed
+                                      ? pickLocalized(
+                                          context,
+                                          ar: 'تم إيقاف تنبيه العطل مؤقتاً (60 ثانية)',
+                                          en: 'Fault alert snoozed (60 seconds)',
+                                          tr: 'Arıza uyarısı 60 saniye ertelendi',
+                                        )
+                                      : pickLocalized(
+                                          context,
+                                          ar: 'تنبيه عطل نشط — يوجد رمز خطأ مسجّل',
+                                          en: 'Active fault alert — trouble code detected',
+                                          tr: 'Aktif arıza uyarısı — arıza kodu tespit edildi',
+                                        ),
+                                  style: TextStyle(
+                                    color: palette.text,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 12.5,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  onPressed: isSnoozed
+                                      ? null
+                                      : () => AlertSoundService.instance.snoozeAlarm(),
+                                  icon: const Icon(Icons.snooze, size: 17),
+                                  label: Text(
+                                    pickLocalized(
+                                      context,
+                                      ar: 'إيقاف مؤقت',
+                                      en: 'Snooze',
+                                      tr: 'Ertele',
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: FilledButton.icon(
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: Colors.red.shade700,
+                                    foregroundColor: Colors.white,
+                                  ),
+                                  onPressed: () =>
+                                      AlertSoundService.instance.stopAlarm(),
+                                  icon: const Icon(Icons.volume_off, size: 17),
+                                  label: Text(
+                                    pickLocalized(
+                                      context,
+                                      ar: 'إيقاف الصوت',
+                                      en: 'Stop alert',
+                                      tr: 'Sesi durdur',
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
             _sectionHeader(Icons.bluetooth_searching, diagnosticText(context, 'obd_connection')),
             const SizedBox(height: 12),
             Container(
@@ -4141,7 +4792,7 @@ class _DtcDiagnosticsScreenState extends State<DtcDiagnosticsScreen> {
               children: [
                 Expanded(
                   child: FilledButton.icon(
-                    onPressed: !_engine.ecuResponding || _readingCodes ? null : _readCodes,
+                    onPressed: (!isDemo && !_engine.ecuResponding) || _readingCodes ? null : _readCodes,
                     icon: _readingCodes
                         ? const SizedBox(width: 17, height: 17, child: CircularProgressIndicator(strokeWidth: 2))
                         : const Icon(Icons.search),
@@ -4151,13 +4802,50 @@ class _DtcDiagnosticsScreenState extends State<DtcDiagnosticsScreen> {
                 const SizedBox(width: 8),
                 IconButton(
                   tooltip: diagnosticText(context, 'read_vin'),
-                  onPressed: !_engine.ecuResponding || _readingVin ? null : _readVin,
+                  onPressed: (!isDemo && !_engine.ecuResponding) || _readingVin ? null : _readVin,
                   icon: _readingVin
                       ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                       : const Icon(Icons.directions_car, color: cyanColor),
                 ),
               ],
             ),
+            if (_monitorStatus != null) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: panelColor,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: _monitorStatus!.milOn
+                        ? Colors.redAccent.withOpacity(0.6)
+                        : Colors.greenAccent.withOpacity(0.5),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      _monitorStatus!.milOn ? Icons.warning : Icons.check_circle,
+                      color: _monitorStatus!.milOn ? Colors.redAccent : Colors.greenAccent,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _monitorStatus!.milOn
+                            ? (lang == 'ar'
+                                ? 'لمبة المحرك (MIL): مضاءة • عدد الأعطال المبلّغ عنها: ${_monitorStatus!.dtcCount}'
+                                : 'Check Engine (MIL): ON • Reported DTCs: ${_monitorStatus!.dtcCount}')
+                            : (lang == 'ar'
+                                ? 'لمبة المحرك (MIL): مطفأة'
+                                : 'Check Engine (MIL): OFF'),
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             if (_vin != null) ...[
               const SizedBox(height: 8),
               _detailRow(diagnosticText(context, 'vin'), _vin!),
@@ -4175,7 +4863,13 @@ class _DtcDiagnosticsScreenState extends State<DtcDiagnosticsScreen> {
               )
             else ...[
               const SizedBox(height: 8),
-              ..._troubleCodes.map((item) => Container(
+              ..._troubleCodes.map((item) {
+                final description = DtcDictionary.describe(item.code, lang) ??
+                    (isDemo
+                        ? DemoObdData.troubleCodes
+                            .firstWhere((e) => e['code'] == item.code, orElse: () => const {})['description']
+                        : null);
+                return Container(
                     margin: const EdgeInsets.only(bottom: 8),
                     padding: const EdgeInsets.all(13),
                     decoration: BoxDecoration(
@@ -4184,11 +4878,21 @@ class _DtcDiagnosticsScreenState extends State<DtcDiagnosticsScreen> {
                       border: Border.all(color: item.pending ? Colors.orangeAccent : Colors.redAccent),
                     ),
                     child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Icon(Icons.warning_amber, color: item.pending ? Colors.orangeAccent : Colors.redAccent),
                         const SizedBox(width: 10),
                         Expanded(
-                          child: Text(item.code, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(item.code, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                              if (description != null && description.isNotEmpty) ...[
+                                const SizedBox(height: 4),
+                                Text(description, style: const TextStyle(color: mutedColor, fontSize: 12, height: 1.35)),
+                              ],
+                            ],
+                          ),
                         ),
                         Text(
                           item.pending
@@ -4198,7 +4902,23 @@ class _DtcDiagnosticsScreenState extends State<DtcDiagnosticsScreen> {
                         ),
                       ],
                     ),
-                  )),
+                  );
+              }),
+              const SizedBox(height: 6),
+              FilledButton.tonalIcon(
+                onPressed: _savingReport
+                    ? null
+                    : () => _saveScanRecord(isDemo: isDemo, codes: _troubleCodes, showToast: true),
+                icon: const Icon(Icons.save_alt),
+                label: Text(
+                  lang == 'ar'
+                      ? 'حفظ التقرير في السجل'
+                      : lang == 'tr'
+                          ? 'Raporu geçmişe kaydet'
+                          : 'Save report to history',
+                ),
+              ),
+              const SizedBox(height: 8),
               OutlinedButton.icon(
                 onPressed: _clearingCodes ? null : _clearCodes,
                 icon: _clearingCodes
@@ -4251,9 +4971,12 @@ class _LiveDataScreenState extends State<LiveDataScreen> {
   @override
   void initState() {
     super.initState();
-    if (_engine.ecuResponding) {
+    if (demoModeEnabled.value || _engine.ecuResponding) {
       _refresh();
-      _timer = Timer.periodic(const Duration(seconds: 4), (_) => _refresh());
+      _timer = Timer.periodic(
+        Duration(seconds: demoModeEnabled.value ? 2 : 4),
+        (_) => _refresh(),
+      );
     }
   }
 
@@ -4265,6 +4988,26 @@ class _LiveDataScreenState extends State<LiveDataScreen> {
 
   Future<void> _refresh() async {
     if (_reading) return;
+    if (demoModeEnabled.value) {
+      final raw = DemoObdData.liveValues();
+      final demoValues = <ObdLiveValue>[
+        ObdLiveValue(pid: 0x0C, name: 'Engine RPM', value: raw['rpm'], unit: DemoObdData.units['rpm'] ?? 'rpm'),
+        ObdLiveValue(pid: 0x0D, name: 'Vehicle speed', value: raw['speed'], unit: DemoObdData.units['speed'] ?? 'km/h'),
+        ObdLiveValue(pid: 0x05, name: 'Coolant temperature', value: raw['coolant'], unit: DemoObdData.units['coolant'] ?? '°C'),
+        ObdLiveValue(pid: 0x04, name: 'Engine load', value: raw['engine_load'], unit: DemoObdData.units['engine_load'] ?? '%'),
+        ObdLiveValue(pid: 0x11, name: 'Throttle position', value: raw['throttle'], unit: DemoObdData.units['throttle'] ?? '%'),
+        ObdLiveValue(pid: 0x0F, name: 'Intake air temperature', value: raw['intake_temp'], unit: DemoObdData.units['intake_temp'] ?? '°C'),
+        ObdLiveValue(pid: 0x42, name: 'Control module voltage', value: raw['voltage'], unit: DemoObdData.units['voltage'] ?? 'V'),
+        ObdLiveValue(pid: 0x2F, name: 'Fuel level', value: raw['fuel_level'], unit: DemoObdData.units['fuel_level'] ?? '%'),
+      ];
+      if (!mounted) return;
+      setState(() {
+        _values = demoValues;
+        _lastUpdated = DateTime.now();
+        _error = null;
+      });
+      return;
+    }
     if (!_engine.ecuResponding) {
       if (mounted) setState(() => _error = diagnosticText(context, 'connect_first'));
       return;
@@ -4312,7 +5055,8 @@ class _LiveDataScreenState extends State<LiveDataScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final connected = _engine.ecuResponding;
+    final isDemo = demoModeEnabled.value;
+    final connected = isDemo || _engine.ecuResponding;
     return Scaffold(
       appBar: AppBar(
         title: Text(diagnosticText(context, 'live_data')),
@@ -4350,9 +5094,14 @@ class _LiveDataScreenState extends State<LiveDataScreen> {
             ] else ...[
               Row(
                 children: [
-                  const Icon(Icons.check_circle, color: Colors.greenAccent),
+                  Icon(Icons.check_circle, color: isDemo ? Colors.orangeAccent : Colors.greenAccent),
                   const SizedBox(width: 8),
-                  Expanded(child: Text(_engine.adapterName, style: const TextStyle(fontWeight: FontWeight.bold))),
+                  Expanded(
+                    child: Text(
+                      isDemo ? DemoObdData.vehicle : _engine.adapterName,
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
                   if (_reading) const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
                 ],
               ),
@@ -4637,6 +5386,26 @@ class ModuleWorkspaceScreen extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 22),
+            if (moduleKey == 'ecu' || moduleKey == 'key' || moduleKey == 'service') ...[
+              Container(
+                height: 130,
+                margin: const EdgeInsets.only(bottom: 18),
+                clipBehavior: Clip.antiAlias,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: cyanColor.withOpacity(0.45)),
+                ),
+                child: Image.asset(
+                  'assets/images/programming_center.jpg',
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, __, ___) => Container(color: panelColor),
+                ),
+              ),
+            ],
+            if (moduleKey == 'ecu') ...[
+              const EcuInfoCard(),
+              const SizedBox(height: 22),
+            ],
             _sectionHeader(Icons.grid_view_rounded, isArabic ? 'وظائف الوحدة' : language == 'tr' ? 'MODÜL İŞLEVLERİ' : 'MODULE FUNCTIONS'),
             const SizedBox(height: 12),
             ...features.asMap().entries.map((entry) => Container(
