@@ -3588,7 +3588,7 @@ class HomeScreen extends StatelessWidget {
                     ),
                   ),
                 ),
-                const Text(
+                Text(
                   'PRO EDITION',
                   style: TextStyle(
                     color: palette.isDark
